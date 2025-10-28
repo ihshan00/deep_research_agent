@@ -89,7 +89,10 @@ def risk_node(state: AnalysisState) -> AnalysisState:
             category_scores=response["category_scores"],
             top_red_flags=[RiskFlag.model_validate_json(f) for f in response["red_flags"]]
         )
-        
+
+        # Assign risk summary to state
+        state.risk_summary = risk_summary
+
         # Create risk events
         for flag in risk_summary.top_red_flags:
             event = RiskEvent(
@@ -98,8 +101,7 @@ def risk_node(state: AnalysisState) -> AnalysisState:
             )
             state.events.append(event)
 
-            state.risk_summary = risk_summary
-            return state
+        return state
             
     except Exception as e:
         raise ModelError(

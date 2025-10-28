@@ -35,9 +35,19 @@ def create_pipeline_state(config: Optional[Dict[str, Any]] = None) -> PipelineSt
         # Status fields
         complete=False,
         
-        # Optional fields initialized as None
-        research_brief=None,
-        risk_summary=None,
+        # Initialize optional fields with default values
+        research_brief=ResearchBrief(
+            target_name="Default Target",
+            target_type="topic",
+            depth=1,
+            primary_questions=["What is the significance of this topic?"],
+            success_criteria=["Comprehensive understanding of the topic"]
+        ),
+        risk_summary=RiskSummary(
+            overall_score=0.0,
+            category_scores={},
+            top_red_flags=[]
+        ),
         report=None,
         audit_summary={}
     )
@@ -45,8 +55,13 @@ def create_pipeline_state(config: Optional[Dict[str, Any]] = None) -> PipelineSt
 
 def convert_to_node_input(state: PipelineState, query: str) -> Dict[str, Any]:
     """Convert pipeline state to node input format."""
+    # Ensure risk_summary remains a RiskSummary object
+    state_dict = state.model_dump()
+    if isinstance(state.risk_summary, RiskSummary):
+        state_dict["risk_summary"] = state.risk_summary
+
     return {
-        "state": state.model_dump(),
+        "state": state_dict,
         "input": query
     }
 

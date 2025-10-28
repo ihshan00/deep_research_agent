@@ -25,6 +25,8 @@ from deep_research.models.schema import (
     ResearchBrief,
     RiskEvent,
     SearchEvent,
+    TargetType,  # Import TargetType here
+    RiskSummary,  # Import RiskSummary here
 )
 from deep_research.models.pipeline import PipelineState
 from deep_research.nodes.analysis import create_analysis_graph
@@ -178,12 +180,27 @@ class ResearchPipeline:
         try:
             # Create initial state using utility function
             state = create_pipeline_state(self.config)
-            
+
+            # Ensure all optional fields are initialized
+            state.research_brief = state.research_brief or ResearchBrief(
+                target_name="Default Target",
+                target_type=TargetType.TOPIC,
+                depth=1,
+                primary_questions=["What is the significance of this topic?"],
+                success_criteria=["Comprehensive understanding of the topic"]
+            )
+            state.risk_summary = state.risk_summary or RiskSummary(
+                overall_score=0.0,
+                category_scores={},
+                top_red_flags=[]
+            )
+            state.audit_summary = state.audit_summary or {}
+
             # Validate the created state
             validate_pipeline_state(state)
-            
+
             return state
-            
+
         except Exception as e:
             # Wrap any state creation/validation errors
             raise ConfigurationError(
