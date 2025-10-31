@@ -5,7 +5,7 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from langchain_ollama import ChatOllama
 # Load environment variables
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY") 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")  # fallback if OpenRouter is not used
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY") 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") 
 
@@ -17,7 +17,12 @@ def get_openai_llm(model_name: str = "gpt-4"):
     if not api_key:
         raise RuntimeError("OpenAI or OpenRouter API key not set.")
 
-    return  ChatGoogleGenerativeAI(model="gemini-2.5-flash-lite", temperature=0.2, google_api_key=GOOGLE_API_KEY)
+    return  ChatOpenAI(
+            model=model_name,
+            api_key=OPENROUTER_API_KEY,
+            base_url=OPENROUTER_BASE_URL,
+            temperature=0.7,
+        )
 
 # Gemini (PaLM) via LangChain
 def get_gemini_llm(model_name: str = "chat-bison"):
