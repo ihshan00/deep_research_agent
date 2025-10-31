@@ -5,11 +5,19 @@ from app import web_tools,logger
 from langgraph.graph import StateGraph, END
 from .supervisor import ResearchSupervisor
 from .models import ResearchState
-
-
 def clarify_question(state: ResearchState) -> ResearchState:
     query = state.original_query
     session_id = state.session_id
+
+    # If clarification has already occurred, skip
+    if state.user_clarification is not None:
+        logger.log(session_id, "Clarification already provided. Skipping clarification step.")
+        return state.model_copy(update={
+            "clarification_needed": False,
+            "clarification_question": None,
+            "log_message": "Clarification already handled.",
+            "step": "clarification"
+        })
 
     logger.log(session_id, f"Analyzing if clarification is needed for: \"{query}\"")
 
@@ -21,7 +29,7 @@ def clarify_question(state: ResearchState) -> ResearchState:
         "If no clarification is needed, respond with \"NOCLARIFY\"."
     )
 
-    response = ask_gemini(prompt)
+    response = ask_openai(prompt)
     log = ""
     clarification_needed = False
     clarification_question = None
@@ -34,7 +42,7 @@ def clarify_question(state: ResearchState) -> ResearchState:
         else:
             clarification_needed = True
             clarification_question = answer if answer.endswith("?") else (answer + "?")
-            log = f"🤔 **Clarification needed:** {clarification_question}"
+            log = f"\U0001F914 **Clarification needed:** {clarification_question}"
     else:
         clarification_needed = False
         log = "No clarification needed (default assumption)."
@@ -46,17 +54,21 @@ def clarify_question(state: ResearchState) -> ResearchState:
         "clarification_question": clarification_question,
         "log_message": log,
         "step": "clarification"
-
     })
+
 
 def plan_research(state: ResearchState) -> ResearchState:
     query = state.original_query if not state.user_clarification else f"{state.original_query} (Clarified: {state.user_clarification})"
-    logger.log(state.session_id, f"📝 Planning research for query: \"{query}\"")
+    logger.log(state.session_id, f"\ Planning research for query: \"{query}\"")
     plan_prompt = (
-        "You are a research planner. Break down the query into 3-5 specific research questions that cover all aspects of the topic.\n"
-        f"Main Query: {query}\n"
-        "Sub-questions:"
-    )
+    "You are a research planner. Your goal is to transform a complex query into 5-7 clear questions, "
+    "targeted search questions that can be directly used for Google searches via Serper API.\n"
+    "Each question should focus on one specific aspect of the main query, avoid conjunctions or common aspects, try to cover every angle of the entity or individual that is been asked, check the background, future, past and present, "
+    "and be concise (max 12 words). Do not include redundant context or explanations.\n\n"
+    f"Main Query: {query}\n\n"
+    "Generate only the list of sub-questions:\n"
+)
+
     messages = [{"role": "user", "content": plan_prompt}]
     plan_text = ask_openai(messages, model="gpt-3.5-turbo")
     subqs = []
@@ -67,7 +79,7 @@ def plan_research(state: ResearchState) -> ResearchState:
                 subqs.append(line)
     if not subqs:
         subqs = [state.original_query]
-    logger.log(state.session_id, "🔬 **Research Plan (sub-questions):**")
+    logger.log(state.session_id, "\U0001F52C **Research Plan (sub-questions):**")
     for idx, q in enumerate(subqs, start=1):
         logger.log(state.session_id, f"  {idx}. {q}")
     return state.model_copy(update={
@@ -77,136 +89,165 @@ def plan_research(state: ResearchState) -> ResearchState:
     })
 
 def search_sources(state: ResearchState) -> ResearchState:
-    logger.log(state.session_id, "🔎 Gathering sources for each sub-question...")
+    logger.log(state.session_id, " Gathering sources for each sub-question (web + news)...")
     all_results = []
     global_ref_counter = 1
     global_sources_map = {}
+
     for subq in state.subquestions:
-        wiki_results = web_tools.search_wikipedia(subq, max_results=2)
-        used_result = False
-        if wiki_results:
-            top = wiki_results[0]
-            title = top["title"]
-            summary = web_tools.wiki_summary(title)
-            text = summary if summary else top["snippet"]
-            source_url = top["url"]
-            if source_url not in global_sources_map:
-                global_sources_map[source_url] = global_ref_counter
-                global_ref_counter += 1
-            ref_num = global_sources_map[source_url]
-            all_results.append({
-                "subquestion": subq,
-                "source": title + " (Wikipedia)",
-                "text": text,
-                "url": source_url,
-                "ref": ref_num
-            })
-            used_result = True
-            logger.log(state.session_id, f"✅ Source found (Wikipedia): {title} [{ref_num}]")
-        ddg_data = web_tools.search_duckduckgo(subq)
-        if ddg_data:
-            ddg_text = ddg_data.get("AbstractText") or ""
-            ddg_url = ddg_data.get("AbstractURL", "")
-            ddg_source = "DuckDuckGo Abstract"
-            if not ddg_text and ddg_data.get("Results"):
-                res = ddg_data["Results"][0]
-                ddg_text = res.get("Text", "")
-                ddg_url = res.get("FirstURL", "")
-                ddg_source = res.get("Text", "")[:50] + "..."
-            if ddg_text and (not used_result or (ddg_url and ddg_url not in global_sources_map)):
-                if ddg_url and ddg_url not in global_sources_map:
-                    global_sources_map[ddg_url] = global_ref_counter
-                    global_ref_counter += 1
-                ref_num = global_sources_map.get(ddg_url, global_ref_counter)
-                all_results.append({
-                    "subquestion": subq,
-                    "source": ddg_source,
-                    "text": ddg_text,
-                    "url": ddg_url,
-                    "ref": ref_num
-                })
-                logger.log(state.session_id, f"✅ Source found (DuckDuckGo): {ddg_source} [{ref_num}]")
+        # Web search (Serper)
+        serper_data = web_tools.search_with_google_serpapi(subq)
+        # News search (Serper)
+        serper_news = web_tools.search_with_google_serpapi(subq, mode="news")
+
+        found_web = False
+        if serper_data and "organic" in serper_data:
+            for result in serper_data["organic"]:
+                title = result.get("title", "")
+                snippet = result.get("snippet", "")
+                url = result.get("link", "")
+
+                if snippet:
+                    if url and url not in global_sources_map:
+                        global_sources_map[url] = global_ref_counter
+                        global_ref_counter += 1
+                    ref_num = global_sources_map.get(url, global_ref_counter)
+
+                    all_results.append({
+                        "subquestion": subq,
+                        "source": title,
+                        "text": snippet,
+                        "url": url,
+                        "ref": ref_num,
+                        "type": "web"
+                    })
+                    logger.log(state.session_id, f" Source found (Web): {title} [{ref_num}]")
+                    found_web = True
+                    break
+
+        if not found_web:
+            logger.log(state.session_id, f" No useful web result for: {subq}")
+
+        # Add news results (multiple entries allowed)
+        if serper_news and "news" in serper_news:
+            for news in serper_news["news"][:3]:  # Limit to top 3 news results
+                title = news.get("title", "")
+                snippet = news.get("snippet", "")
+                url = news.get("link", "")
+                published = news.get("date", "")
+
+                if snippet and url:
+                    if url not in global_sources_map:
+                        global_sources_map[url] = global_ref_counter
+                        global_ref_counter += 1
+                    ref_num = global_sources_map.get(url, global_ref_counter)
+
+                    all_results.append({
+                        "subquestion": subq,
+                        "source": title,
+                        "text": snippet,
+                        "url": url,
+                        "published": published,
+                        "ref": ref_num,
+                        "type": "news"
+                    })
+                    logger.log(state.session_id, f" News found: {title} [{ref_num}]")
+
+        else:
+            logger.log(state.session_id, f" No news found for: {subq}")
+
+    if not all_results:
+        logger.log(state.session_id, " No sources found for any sub-questions.")
+
     return state.model_copy(update={
         "search_results": all_results,
-        "log_message": f"Collected {len(all_results)} source snippets.",
+        "log_message": f"Collected {len(all_results)} source snippets (web + news).",
         "step": "search"
     })
 
+
+
 def extract_answers(state: ResearchState):
-    """
-    Summarize or extract answers for each sub-question from the collected sources.
-    Uses Qwen (via OpenRouter) for factual summarization with citations.
-    """
-    logger.log(state.session_id, "📝 Summarizing findings for each sub-question...")
+    logger.log(state.session_id, " Summarizing findings for each sub-question...")
+
+    if not state.search_results:
+        logger.log(state.session_id, "No search results available to extract answers from.")
+        state.extracted_answers = ["No data available to summarize."]
+        state.log_message = "No sources to extract from."
+        return state.model_copy(update={"step": "extract"})
+
     subq_answers = []
-    # Group sources by subquestion for context
     subq_to_sources = {}
+
     for item in state.search_results:
         subq = item["subquestion"]
         subq_to_sources.setdefault(subq, []).append(item)
-    # Use Qwen (or GPT-3.5) to summarize each subquestion's info with references
+
     for subq, sources in subq_to_sources.items():
-        # Prepare the prompt with sources labeled [1], [2], ...
-        prompt_lines = [f"Question: {subq}"]
-        prompt_lines.append("Sources:")
-        local_ref_map = {}  # map local [n] to global [ref] for replacement
+        prompt_lines = [f"Question: {subq}", "Sources:"]
+        local_ref_map = {}
+
         for i, src in enumerate(sources, start=1):
-            text = src["text"]
-            ref_num = src["ref"]  # global reference number
-            prompt_lines.append(f"[{i}] {text}")
-            local_ref_map[str(i)] = str(ref_num)
-        prompt_lines.append("\nWrite a concise answer to the question using the facts from the sources above.")
-        prompt_lines.append("Cite the source numbers in square brackets for each fact.")
+            prompt_lines.append(f"[{i}] {src['text']}")
+            local_ref_map[str(i)] = str(src["ref"])
+
+        prompt_lines.append("\nWrite a concise answer to the question using the facts from the sources above. Cite the source numbers.")
         prompt = "\n".join(prompt_lines)
-        messages = [
-            {"role": "user", "content": prompt}
-        ]
-        # Use Qwen via OpenRouter for factual summarization (large context if needed)
-        answer_text = ask_openai(messages, model="qwen-plus")
-        if not answer_text:
-            # Fallback: use GPT-3.5 if Qwen failed
-            answer_text = ask_openai(messages, model="gpt-3.5-turbo")
-        # Replace local reference markers [1], [2], ... with global reference numbers
+
+        messages = [{"role": "user", "content": prompt}]
+        answer_text = ask_openai(messages, model="qwen-plus") or ask_openai(messages, model="gpt-3.5-turbo")
+
         for local, global_ref in local_ref_map.items():
             answer_text = answer_text.replace(f"[{local}]", f"[{global_ref}]")
-        subq_answers.append(answer_text.strip())
-        logger.log(state.session_id, f"✅ Answer for '{subq}': {answer_text.strip()}")
-    state.extracted_answers = subq_answers
 
-def verify_information(state: ResearchState):
-    """
-    Verify consistency of the extracted answers across sources.
-    Uses GPT-3.5 to check for contradictions or errors.
-    """
+        subq_answers.append(answer_text.strip())
+        logger.log(state.session_id, f" Answer for '{subq}': {answer_text.strip()}")
+
+    state.extracted_answers = subq_answers
+    state.log_message = f"Extracted answers for {len(subq_answers)} sub-questions."
+    return state.model_copy(update={
+    "extracted_answers": subq_answers,
+    "log_message": f"Extracted answers for {len(subq_answers)} sub-questions.",
+    "step": "extract"
+})
+
+def verify_information(state: ResearchState) -> ResearchState:
     if not state.extracted_answers:
-        state.verified = True
-        return
-    logger.log(state.session_id, "✔️ Verifying information consistency across sources...")
+        return state.model_copy(update={"verified": True, "step": "verify"})
+
+    logger.log(state.session_id, " Verifying information consistency across sources...")
     combined = "\n\n".join(state.extracted_answers)
+
     verify_prompt = (
         "You are a fact-checking assistant. Review the following collected answers for consistency and correctness:\n"
         f"{combined}\n\n"
         "Identify any contradictions or discrepancies in the information above. If everything is consistent, just say 'No contradictions found.'"
     )
-    messages = [
-        {"role": "user", "content": verify_prompt}
-    ]
+    messages = [{"role": "user", "content": verify_prompt}]
     result = ask_openai(messages, model="gpt-3.5-turbo")
-    state.verified = True
-    state.verification_notes = result.strip() if result else "No contradictions found."
-    if result:
-        if "No contradictions" in result or "consistent" in result:
-            logger.log(state.session_id, "🔎 Verification: No contradictions found among sources.")
-        else:
-            logger.log(state.session_id, f"🔎 Verification notes: {state.verification_notes}")
+
+    notes = result.strip() if result else "No contradictions found."
+    log = (
+        " Verification: No contradictions found among sources."
+        if "No contradictions" in notes or "consistent" in notes
+        else f" Verification notes: {notes}"
+    )
+    logger.log(state.session_id, log)
+
+    return state.model_copy(update={
+        "verified": True,
+        "verification_notes": notes,
+        "step": "verify"
+    })
+
 
 def assess_risk(state: ResearchState):
     """
     Assess source reliability and any potential biases.
     Uses GPT-3.5 to evaluate the credibility of sources.
     """
-    logger.log(state.session_id, "🔍 Assessing source credibility and potential biases...")
-    # Compile list of sources (URLs or titles)
+    logger.log(state.session_id, " Assessing source credibility and potential biases...")
+
     sources_list = []
     for src in state.search_results:
         url = src.get("url", "")
@@ -226,33 +267,35 @@ def assess_risk(state: ResearchState):
     ]
     result = ask_openai(messages, model="gpt-3.5-turbo")
     state.risk_assessment = result.strip() if result else "Sources appear credible."
-    # Log a short summary of risk assessment
+
     if result:
         summary_line = result.split('\n')[0]  # first line as summary
-        logger.log(state.session_id, f"🔎 Source reliability: {summary_line}")
+        logger.log(state.session_id, f" Source reliability: {summary_line}")
     else:
-        logger.log(state.session_id, "🔎 Source reliability: All sources appear credible.")
+        logger.log(state.session_id, " Source reliability: All sources appear credible.")
+    return state.model_copy(update={
+        "risk_assessment": state.risk_assessment,
+        "step": "risk"
+    })
 
 def summarize_findings(state: ResearchState):
     """
     Create the final research summary with all findings and citations.
     Uses GPT-4 for the final narrative, ensuring sources are cited.
     """
-    logger.log(state.session_id, "📝 Generating final report...")
-    # Combine all extracted answers (which already contain citations)
+    logger.log(state.session_id, " Generating final report...")
     content = ""
     for ans in state.extracted_answers:
-        # Ensure each answer is in a separate paragraph
         content += ans.strip()
         if not content.endswith("\n"):
             content += "\n"
         content += "\n"
-    # Include verification notes or risk notes if relevant
+
     if state.verification_notes:
         content += f"Verification: {state.verification_notes}\n\n"
     if state.risk_assessment:
         content += f"Sources Reliability: {state.risk_assessment}\n\n"
-    # Ask GPT-4 to synthesize this into a coherent summary
+
     final_prompt = (
         "You are a research assistant compiling a final report for the user.\n"
         "Below are the findings for each aspect of the query, with sources cited in square brackets:\n"
@@ -267,14 +310,18 @@ def summarize_findings(state: ResearchState):
     ]
     final_text = ask_openai(messages, model="gpt-4")
     if not final_text:
-        # Fallback to GPT-3.5 if GPT-4 is not available
         final_text = ask_openai(messages, model="gpt-3.5-turbo")
     state.final_summary = final_text.strip() if final_text else "(No summary generated)"
-    logger.log(state.session_id, f"📋 **Final Summary:**\n{state.final_summary}")
+    logger.log(state.session_id, f"**Final Summary:**\n{state.final_summary}")
+    return state.model_copy(update={
+        "final_summary": state.final_summary,
+        "step": "summarize"
+    })
 
 
 def build_graph():
     builder = StateGraph(ResearchState)
+
 
     builder.add_node("clarification", clarify_question)
     builder.add_node("plan", plan_research)
@@ -284,30 +331,33 @@ def build_graph():
     builder.add_node("risk", assess_risk)
     builder.add_node("summarize", summarize_findings)
 
+
     supervisor = ResearchSupervisor()
     builder.set_entry_point("clarification")
 
+
     builder.add_conditional_edges("clarification", supervisor.decide_next_step, {
-        "plan": "plan",
-        "await_user": END
+    "plan": "plan",
+    "await_user": END
     })
     builder.add_conditional_edges("plan", supervisor.decide_next_step, {
-        "search": "search"
+    "search": "search"
     })
     builder.add_conditional_edges("search", supervisor.decide_next_step, {
-        "extract": "extract"
+    "extract": "extract"
     })
     builder.add_conditional_edges("extract", supervisor.decide_next_step, {
-        "verify": "verify"
+    "verify": "verify"
     })
     builder.add_conditional_edges("verify", supervisor.decide_next_step, {
-        "risk": "risk"
+    "risk": "risk"
     })
     builder.add_conditional_edges("risk", supervisor.decide_next_step, {
-        "summarize": "summarize"
+    "summarize": "summarize"
     })
     builder.add_conditional_edges("summarize", supervisor.decide_next_step, {
-        "done": END
+    "done": END
     })
+
 
     return builder.compile()

@@ -50,22 +50,24 @@ def wiki_summary(title: str) -> str:
     except Exception as e:
         print(f"[Wiki Summary Exception] {e}")
         return ""
+from serpapi import GoogleSearch
+import http.client
+import json
 
-def search_duckduckgo(query: str) -> dict:
-    """
-    Query the DuckDuckGo Instant Answer API for the query.
-    Returns the JSON response with keys like AbstractText, RelatedTopics, Results, etc.
-    """
-    print("DuckDuckGo Search query:", query)
-    try:
-        resp = requests.get(DDG_API_URL, params={
-            "q": query,
-            "format": "json",
-            "no_html": 1,
-            "no_redirect": 1,
-            "skip_disambig": 1
-        }, timeout=5)
-        return resp.json()
-    except Exception as e:
-        print(f"[DuckDuckGo API Error] {e}")
-        return {}
+
+def search_with_google_serpapi(query: str, mode: str = "search") -> dict:
+    conn = http.client.HTTPSConnection("google.serper.dev")
+    payload = json.dumps({
+        "q": query,
+        "type": mode
+    })
+    headers = {
+        'X-API-KEY': '',
+        'Content-Type': 'application/json'
+    }
+    conn.request("POST", "/search", payload, headers)
+    res = conn.getresponse()
+    data = res.read()
+    print("Google SerpAPI Response:", data)
+    return json.loads(data)  
+

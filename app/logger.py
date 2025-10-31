@@ -1,10 +1,11 @@
 from collections import defaultdict
 from datetime import datetime
 import os
-
+from typing import Dict
+from .models import ResearchState
 _session_logs = defaultdict(list)
 _session_done = {}
-
+_session_states: Dict[str, ResearchState] = {}
 LOG_DIR = "logs"
 os.makedirs(LOG_DIR, exist_ok=True)
 
@@ -26,3 +27,9 @@ def is_session_done(session_id: str) -> bool:
 def reset_session(session_id: str):
     _session_logs[session_id] = []
     _session_done.pop(session_id, None)
+    
+def save_state(session_id: str, state: ResearchState):
+    _session_states[session_id] = state
+
+def get_state(session_id: str) -> ResearchState:  
+    return _session_states.get(session_id)

@@ -22,6 +22,6 @@ class ResearchState(BaseModel):
     # Final output
     final_summary: Optional[str] = None
 
-# --- Research Nodes (functions representing each step) ---
+
     step: Optional[str] = None
     log_message: Optional[str] = None

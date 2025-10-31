@@ -1,5 +1,6 @@
 from typing import Optional
 from .models import ResearchState
+from langgraph.graph import END
 
 class ResearchSupervisor:
     """
@@ -7,22 +8,23 @@ class ResearchSupervisor:
     Ensures the process flows logically and stops when complete or waiting for user.
     """
     def decide_next_step(self, state: ResearchState) -> str:
-            if state.clarification_needed:
-                return "await_user"
-            elif not state.subquestions:
-                return "plan"
-            elif not state.search_results:
-                return "search"
-            elif not state.extracted_answers:
-                return "extract"
-            elif not state.verified:
-                return "verify"
-            elif not state.risk_assessment:
-                return "risk"
-            elif not state.final_summary:
-                return "summarize"
-            else:
-                return "done"
+        if state.step == "clarification":
+            return "await_user" if state.clarification_needed else "plan"
+        elif state.step == "plan":
+            return "search"
+        elif state.step == "search":
+            return "extract" if state.search_results else END
+        elif state.step == "extract":
+            return "verify" if state.extracted_answers else END
+        elif state.step == "verify":
+            return "risk" if state.verified else END
+        elif state.step == "risk":
+            return "summarize" if state.risk_assessment else END
+        elif state.step == "summarize":
+            return "done"
+        return END
+
+
 
     def needs_user_input(self, state: ResearchState) -> Optional[str]:
         """
