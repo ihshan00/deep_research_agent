@@ -123,6 +123,7 @@ results = evaluator.run_evaluation(pipeline)
 - Improve parallelization
 - Add more advanced caching
 
-## License
+<img width="729" height="543" alt="image" src="https://github.com/user-attachments/assets/18f0ac71-cba2-492d-a303-7b1db757fdb4" />
+<img width="731" height="548" alt="image" src="https://github.com/user-attachments/assets/9c552c66-4187-4820-b29e-62c98005890f" />
 
-MIT
+
